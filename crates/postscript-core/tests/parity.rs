@@ -179,3 +179,6 @@ fn allowlist_requires_a_reason() {
 fn allowlist_rejects_duplicates() {
     allowlist("a.ps\treason\na.ps\treason");
 }
+
+#[path = "dsc_parity.rs"]
+mod dsc_parity;
