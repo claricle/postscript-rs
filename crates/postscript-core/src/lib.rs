@@ -7,6 +7,7 @@
 //! consumption path. Until then the gem's hand-written lexer is the
 //! fallback (see claricle/postscript#4).
 
+pub mod dsc;
 pub mod lexer;
 pub mod token;
 pub mod vocabulary;
