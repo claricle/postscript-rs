@@ -69,13 +69,13 @@ To install the development-only Ruby oracle and regenerate:
 
 [source,sh]
 ----
-/Users/hassan/.rvm/bin/rvm 3.4.8 do bundle install
-/Users/hassan/.rvm/bin/rvm 3.4.8 do bundle exec ruby scripts/ruby_tokens.rb
+BUNDLE_GEMFILE=scripts/ruby_tokens.gemfile /Users/hassan/.rvm/bin/rvm 3.4.8 do bundle install
+BUNDLE_GEMFILE=scripts/ruby_tokens.gemfile /Users/hassan/.rvm/bin/rvm 3.4.8 do bundle exec ruby scripts/ruby_tokens.rb
 ----
 
-With Ruby 3.4.8 already on PATH, use `bundle install` and
-`bundle exec ruby scripts/ruby_tokens.rb`. Repeated generation must produce
-no diff. Cargo tests need neither Ruby nor network access.
+With Ruby 3.4.8 already on PATH, omit `/Users/hassan/.rvm/bin/rvm 3.4.8 do`
+from both commands and keep the `BUNDLE_GEMFILE` setting. Repeated generation
+must produce no diff. Cargo tests need neither Ruby nor network access.
 
 The generator copies every PS/EPS input from the pinned gem's
 `spec/fixtures/` into `tests/fixtures/upstream/`, records provenance in
