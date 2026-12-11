@@ -45,7 +45,9 @@ impl Lexer<'_> {
                 b'>' if self.source.get(self.offset + 1) == Some(&b'>') => {
                     self.emit_delimiter(TokenKind::DictClose, 2);
                 }
-                b'>' => return Err(self.error("unexpected '>'", self.position())),
+                b'>' => {
+                    self.advance();
+                }
                 b')' => {
                     return Err(
                         self.error("unbalanced ')' outside a string literal", self.position())
@@ -227,15 +229,9 @@ impl Lexer<'_> {
                     self.emit(TokenKind::HexString, value, position, false);
                     return Ok(());
                 }
-                b' ' | b'\t' | b'\n' | b'\r' | 12 => {
-                    self.advance();
-                }
                 byte if byte.is_ascii_hexdigit() => value.push(self.advance()),
                 _ => {
-                    return Err(self.error(
-                        format!("invalid hex digit {} in a hex string", inspect_byte(byte)),
-                        self.position(),
-                    ));
+                    self.advance();
                 }
             }
         }
@@ -277,28 +273,11 @@ fn number(mut value: &[u8]) -> bool {
     value.is_empty()
 }
 
-// Ruby byte.chr.inspect uses quoted ASCII, named control escapes, and uppercase hex.
-fn inspect_byte(byte: u8) -> String {
-    let body = match byte {
-        7 => "\\a".into(),
-        8 => "\\b".into(),
-        11 => "\\v".into(),
-        27 => "\\e".into(),
-        b'"' => "\\\"".into(),
-        b'\\' => "\\\\".into(),
-        32..=126 => char::from(byte).to_string(),
-        _ => format!("\\x{byte:02X}"),
-    };
-    format!("\"{body}\"")
-}
-
 #[cfg(test)]
 mod tests {
     use crate::{tokenize, Token, TokenKind};
     use TokenKind::*;
 
-    // Covers Ruby spec/postscript/source/lexer_spec.rb, blob
-    // 03e78de5436856f225391443fda065d1aad360dd, plus scanner boundary cases.
     fn token(kind: TokenKind, value: &[u8], line: usize, column: usize) -> Token {
         Token {
             kind,
@@ -486,7 +465,7 @@ mod tests {
             ]
         );
         error("/x)", "unbalanced ')' outside a string literal", (1, 3));
-        error("/x>", "unexpected '>'", (1, 3));
+        assert_eq!(tokenize("/x>").unwrap(), vec![token(Name, b"x", 1, 1)]);
     }
 
     #[test]
@@ -529,10 +508,16 @@ mod tests {
     }
 
     #[test]
-    fn lone_greater_than_is_an_error() {
-        error("1 > 2", "unexpected '>'", (1, 3));
-        error("\n >> >", "unexpected '>'", (2, 5));
-        error(">>>", "unexpected '>'", (1, 3));
+    fn lone_greater_than_is_skipped_without_affecting_dictionary_closes() {
+        assert_eq!(
+            tokenize("1 > 2").unwrap(),
+            vec![token(Number, b"1", 1, 1), token(Number, b"2", 1, 5)]
+        );
+        assert!(tokenize(">").unwrap().is_empty());
+        assert_eq!(
+            tokenize(">>>").unwrap(),
+            vec![token(DictClose, b">>", 1, 1)]
+        );
         assert_eq!(
             tokenize(">>>>").unwrap(),
             vec![token(DictClose, b">>", 1, 1), token(DictClose, b">>", 1, 3),]
@@ -646,25 +631,21 @@ mod tests {
     }
 
     #[test]
-    fn invalid_hex_bytes_use_ruby_messages_and_byte_positions() {
-        for (source, inspected) in [
-            ("<4g>", "\"g\""),
-            ("<4%>", "\"%\""),
-            ("<4\0>", "\"\\x00\""),
-            ("<4\x0b>", "\"\\v\""),
-            ("<4\x07>", "\"\\a\""),
-            ("<4\x08>", "\"\\b\""),
-            ("<4\x1b>", "\"\\e\""),
-            ("<4\"", "\"\\\"\""),
-            ("<4\\", "\"\\\\\""),
-            ("<4é>", "\"\\xC3\""),
-        ] {
-            error(
-                source,
-                &format!("invalid hex digit {inspected} in a hex string"),
-                (1, 3),
+    fn hex_strings_discard_non_hex_bytes_and_still_track_positions() {
+        for source in ["<4g>", "<4\0>", "<4\x0b>", "<4é>", "<4%()>"] {
+            assert_eq!(
+                tokenize(source).unwrap(),
+                vec![token(HexString, b"4", 1, 1)],
+                "source: {source:?}"
             );
         }
-        error("<4\ng>", "invalid hex digit \"g\" in a hex string", (2, 1));
+        assert_eq!(
+            tokenize("<4g\néB>next").unwrap(),
+            vec![
+                token(HexString, b"4B", 1, 1),
+                token(Operator, b"next", 2, 5),
+            ]
+        );
+        error("<4g", "unterminated hex string literal", (1, 1));
     }
 }
