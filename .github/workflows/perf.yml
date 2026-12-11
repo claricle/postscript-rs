@@ -1,0 +1,135 @@
+name: performance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deliberate_slowdown:
+        description: 'Double candidate tokenization work to verify the gate fails'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          path: baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Record environment and revisions
+        run: |
+          rustc -Vv
+          lscpu
+          git -C baseline rev-parse HEAD
+          git -C candidate rev-parse HEAD
+      - name: Memory gate
+        working-directory: candidate
+        run: cargo test -p postscript-core --test memory
+      - name: Prepare identical benchmark harnesses
+        # Separate harnesses let this gate benchmark main even before main has
+        # Criterion. Both use the candidate's fixtures and benchmark source.
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path.cwd()
+          for revision in ('baseline', 'candidate'):
+              harness = Path(os.environ['RUNNER_TEMP']) / revision
+              harness.mkdir()
+              core = root / revision / 'crates/postscript-core'
+              bench = root / 'candidate/crates/postscript-core/benches/tokenize.rs'
+              (harness / 'Cargo.toml').write_text(f'''
+          [package]
+          name = "perf-harness"
+          version = "0.0.0"
+          edition = "2021"
+          [dependencies]
+          postscript-core = {{ path = "{core}" }}
+          criterion = {{ version = "=0.5.1", default-features = false, features = ["cargo_bench_support"] }}
+          [[bench]]
+          name = "tokenize"
+          path = "{bench}"
+          harness = false
+          [profile.release]
+          opt-level = 3
+          lto = true
+          codegen-units = 1
+          ''')
+          PY
+      - name: Benchmark main
+        run: cargo bench --manifest-path "$RUNNER_TEMP/baseline/Cargo.toml" --bench tokenize -- --noplot
+      - name: Inject requested slowdown
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.deliberate_slowdown }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('candidate/crates/postscript-core/benches/tokenize.rs')
+          source = path.read_text()
+          original = 'b.iter(|| black_box(tokenize(black_box(source)).unwrap()));'
+          assert source.count(original) == 1
+          source = source.replace(original, '''b.iter(|| {
+              black_box(tokenize(black_box(source)).unwrap());
+              black_box(tokenize(black_box(source)).unwrap());
+          });''')
+          path.write_text(source)
+          PY
+      - name: Benchmark candidate
+        run: cargo bench --manifest-path "$RUNNER_TEMP/candidate/Cargo.toml" --bench tokenize -- --noplot
+      - name: Enforce 20 percent maximum regression
+        run: |
+          cat > "$RUNNER_TEMP/compare.py" <<'PY'
+          import json
+          import math
+          import sys
+          from pathlib import Path
+
+          def means(root):
+              result = {}
+              for name in ('small', '5kb', '1mb'):
+                  path = Path(root) / 'tokenize' / name / 'new/estimates.json'
+                  value = json.loads(path.read_text())['mean']['point_estimate']
+                  if not math.isfinite(value) or value <= 0:
+                      raise ValueError(f'{path}: invalid mean {value}')
+                  result[name] = value
+              return result
+
+          def regressions(base, candidate):
+              return [name for name in base if candidate[name] > base[name] * 1.20]
+
+          # Boundary checks ensure the comparator cannot silently become advisory.
+          assert not regressions({'test': 100}, {'test': 100})
+          assert not regressions({'test': 100}, {'test': 120})
+          assert regressions({'test': 100}, {'test': 121}) == ['test']
+          assert regressions({'test': 100}, {'test': 200}) == ['test']
+          base, candidate = map(means, sys.argv[1:])
+          for name in base:
+              print(f'{name}: main {base[name]:.0f} ns, candidate {candidate[name]:.0f} ns, '
+                    f'change {(candidate[name] / base[name] - 1) * 100:+.1f}%')
+          failed = regressions(base, candidate)
+          if failed:
+              sys.exit('Performance regression (>20%): ' + ', '.join(failed))
+          PY
+          python3 "$RUNNER_TEMP/compare.py" \
+            "$RUNNER_TEMP/baseline/target/criterion" \
+            "$RUNNER_TEMP/candidate/target/criterion"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-estimates
+          path: |
+            ${{ runner.temp }}/baseline/target/criterion
+            ${{ runner.temp }}/candidate/target/criterion
+          if-no-files-found: warn
