@@ -12,9 +12,32 @@ structure.
   equality with the Ruby lexer across the postscript spec corpus)
 * `postscript-ffi` — C ABI surface for the postscript gem's binding
 
+== Position
+
+This workspace relates to the postscript gem the way emf-rs relates to
+the emf gem: it is the native core, and the gem stays the product.
+
+postscript-rs owns the tokenizer, the DSC header parsing, the operator
+vocabulary lookup, and the C ABI that the gem binds to.
+
+The gem keeps everything above the token stream in Ruby: `AstBuilder`,
+`Model::Operator` and the `Serializer`. This workspace does not build
+an AST or a model.
+
+The gem is the source of truth for shared data. The vocabulary comes
+from the gem's `data/*.yml` files, and this workspace reads or
+generates from them rather than keeping its own copy. The Ruby lexer is
+the parity oracle: the native token stream must equal the Ruby lexer's
+token stream across the gem's spec corpus.
+
+The parsanol `engine: :native` path in the gem is a separate thing. It
+runs the gem's grammar through parsanol's own native engine and does
+not use this workspace. postscript-rs is not part of that path and does
+not replace it.
+
 == Plan
 
-claricle/postscript#4 tracks the extraction: the PS grammar (PARG),
-the native parser, and the postscript gem incorporating this workspace
-with the hand-written Ruby lexer as the pure-Ruby fallback until
-parity is proven.
+claricle/postscript-rs#1 tracks the roadmap for this repo: the position
+statement, coverage parity with the Ruby lexer, fuzzing, and
+qualification. The Ruby lexer stays the pure-Ruby fallback until parity
+is proven.
