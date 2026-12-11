@@ -30,6 +30,8 @@ generates from them rather than keeping its own copy. The Ruby lexer is
 the parity oracle: the native token stream must equal the Ruby lexer's
 token stream across the gem's spec corpus.
 
+See link:data/README.adoc[the data README] for instructions to regenerate `data/`.
+
 The parsanol `engine: :native` path in the gem is a separate thing. It
 runs the gem's grammar through parsanol's own native engine and does
 not use this workspace. postscript-rs is not part of that path and does

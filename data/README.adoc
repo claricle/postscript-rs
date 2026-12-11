@@ -1,0 +1,36 @@
+= Operator vocabulary
+
+`operators.json` is a generated export of the two gem YAML files listed in
+`upstream.yml`, at exactly that commit. Overrides replace individual Guide
+fields and include operators found only in overrides, matching
+`Postscript::Model::Vocabulary`. The export contains operator names and levels;
+categories and reasons remain upstream.
+
+Regenerate from the pinned commit with Ruby's standard library (no gems):
+
+[source,sh]
+----
+ruby data/vocabulary.rb --write
+ruby data/vocabulary.rb --check
+cargo test --test vocabulary_coverage -- --nocapture
+----
+
+The script downloads both source files from the pinned GitHub commit. To work
+offline, append a local postscript gem checkout to either Ruby command:
+
+[source,sh]
+----
+ruby data/vocabulary.rb --check ../postscript
+----
+
+The checkout must contain the pinned commit; its working files and HEAD are
+ignored. `--check` independently regenerates the export from the pinned source
+blobs and fails on any byte difference. To update the vocabulary, update the
+commit in `upstream.yml`, then run the write and check commands above. Do not
+edit `operators.json` by hand.
+
+Rust embeds the export using `include_str!`. Its reader accepts the canonical
+one-entry-per-line JSON produced by the script: unescaped printable ASCII
+names and integer levels 1 through 3. The generator rejects unsupported input.
+The Cargo coverage test is offline and requires only Rust; upstream provenance
+is checked separately by the Ruby `--check` command.
