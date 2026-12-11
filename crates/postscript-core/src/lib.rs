@@ -9,6 +9,7 @@
 
 pub mod lexer;
 pub mod token;
+pub mod vocabulary;
 
 pub use lexer::{tokenize, LexError};
 pub use token::{Token, TokenKind};
