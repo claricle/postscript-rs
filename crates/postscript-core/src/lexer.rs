@@ -8,8 +8,9 @@ pub struct LexError {
     pub source_position: (usize, usize),
 }
 
-/// Tokenize PostScript using Ruby's lexer rules, retaining numeric spellings
-/// and byte positions. String values may contain non-UTF-8 decoded bytes.
+/// Tokenize names, numbers, operators, and delimiters using Ruby's lexer rules,
+/// retaining numeric spellings and byte positions. String, hex-string, and
+/// comment bodies are not supported yet.
 pub fn tokenize(source: &str) -> Result<Vec<Token>, LexError> {
     Lexer {
         source: source.as_bytes(),
@@ -36,12 +37,9 @@ impl Lexer<'_> {
                 byte if whitespace(byte) => {
                     self.advance();
                 }
-                b'%' => self.scan_comment(),
-                b'(' => self.scan_string()?,
                 b'<' if self.source.get(self.offset + 1) == Some(&b'<') => {
                     self.emit_delimiter(TokenKind::DictOpen, 2);
                 }
-                b'<' => self.scan_hexstring()?,
                 b'>' if self.source.get(self.offset + 1) == Some(&b'>') => {
                     self.emit_delimiter(TokenKind::DictClose, 2);
                 }
@@ -58,6 +56,10 @@ impl Lexer<'_> {
                 b'{' => self.emit_delimiter(TokenKind::ProcOpen, 1),
                 b'}' => self.emit_delimiter(TokenKind::ProcClose, 1),
                 b'/' | b'\\' => self.scan_word(true),
+                byte if delimiter(byte) => {
+                    // Consume remaining delimiter bytes without scanning a body.
+                    self.advance();
+                }
                 _ => self.scan_word(false),
             }
         }
@@ -133,108 +135,6 @@ impl Lexer<'_> {
             TokenKind::Operator
         };
         self.emit(kind, value.to_vec(), position, literal);
-    }
-
-    fn scan_comment(&mut self) {
-        self.advance();
-        let dsc = self.peek() == Some(b'%');
-        if dsc {
-            self.advance();
-        }
-        // Ruby does not enter a body state if its prefix consumed EOF.
-        if self.peek().is_none() {
-            return;
-        }
-        let position = self.position();
-        let start = self.offset;
-        while self.peek().is_some_and(|b| b != b'\n') {
-            self.advance();
-        }
-        if dsc {
-            let value = &self.source[start..self.offset];
-            let value = value.strip_suffix(b"\r").unwrap_or(value);
-            self.emit(TokenKind::Dsc, value.to_vec(), position, false);
-        }
-    }
-
-    fn scan_string(&mut self) -> Result<(), LexError> {
-        let position = self.position();
-        self.advance();
-        // Match Ruby's outer loop: a lone opening byte at EOF emits nothing.
-        if self.peek().is_none() {
-            return Ok(());
-        }
-        let mut depth = 1_usize;
-        let mut value = Vec::new();
-        while let Some(byte) = self.peek() {
-            self.advance();
-            match byte {
-                b'\\' => {
-                    if let Some(escaped) = self.peek() {
-                        self.advance();
-                        let decoded = match escaped {
-                            b'n' => b'\n',
-                            b'r' => b'\r',
-                            b't' => b'\t',
-                            b'b' => 8,
-                            b'f' => 12,
-                            b'0'..=b'7' => {
-                                let mut octal = escaped - b'0';
-                                for _ in 0..2 {
-                                    match self.peek() {
-                                        Some(next @ b'0'..=b'7') => {
-                                            self.advance();
-                                            octal = octal.wrapping_mul(8).wrapping_add(next - b'0');
-                                        }
-                                        _ => break,
-                                    }
-                                }
-                                octal
-                            }
-                            _ => escaped,
-                        };
-                        value.push(decoded);
-                    }
-                }
-                b'(' => {
-                    depth += 1;
-                    value.push(byte);
-                }
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        self.emit(TokenKind::String, value, position, false);
-                        return Ok(());
-                    }
-                    value.push(byte);
-                }
-                _ => value.push(byte),
-            }
-        }
-        Err(self.error("unterminated string literal", position))
-    }
-
-    fn scan_hexstring(&mut self) -> Result<(), LexError> {
-        let position = self.position();
-        self.advance();
-        if self.peek().is_none() {
-            return Ok(());
-        }
-        let mut value = Vec::new();
-        while let Some(byte) = self.peek() {
-            match byte {
-                b'>' => {
-                    self.advance();
-                    self.emit(TokenKind::HexString, value, position, false);
-                    return Ok(());
-                }
-                byte if byte.is_ascii_hexdigit() => value.push(self.advance()),
-                _ => {
-                    self.advance();
-                }
-            }
-        }
-        Err(self.error("unterminated hex string literal", position))
     }
 }
 
@@ -444,7 +344,7 @@ mod tests {
     #[test]
     fn names_stop_at_delimiters_without_consuming_them() {
         assert_eq!(
-            tokenize("/a[/b]{/c}<</d>><F>/e(x)/f%comment\n/g").unwrap(),
+            tokenize("/a[/b]{/c}<</d>>/e\n/f").unwrap(),
             vec![
                 token(Name, b"a", 1, 1),
                 token(ArrayOpen, b"[", 1, 4),
@@ -456,11 +356,8 @@ mod tests {
                 token(DictOpen, b"<<", 1, 13),
                 token(Name, b"d", 1, 13),
                 token(DictClose, b">>", 1, 17),
-                token(HexString, b"F", 1, 17),
-                token(Name, b"e", 1, 20),
-                token(String, b"x", 1, 22),
-                token(Name, b"f", 1, 25),
-                token(Name, b"g", 2, 1),
+                token(Name, b"e", 1, 17),
+                token(Name, b"f", 2, 1),
             ]
         );
         error("/x)", "unbalanced ')' outside a string literal", (1, 3));
@@ -470,15 +367,15 @@ mod tests {
     #[test]
     fn byte_columns_across_lf_and_crlf_lines() {
         assert_eq!(
-            tokenize("(é){}\r\n[]\n(é)<<\n>>").unwrap(),
+            tokenize("/é{}\r\n[]\n/é<<\n>>").unwrap(),
             vec![
-                token(String, "é".as_bytes(), 1, 1),
-                token(ProcOpen, b"{", 1, 6),
-                token(ProcClose, b"}", 1, 7),
+                token(Name, "é".as_bytes(), 1, 1),
+                token(ProcOpen, b"{", 1, 5),
+                token(ProcClose, b"}", 1, 6),
                 token(ArrayOpen, b"[", 2, 2),
                 token(ArrayClose, b"]", 2, 3),
-                token(String, "é".as_bytes(), 3, 1),
-                token(DictOpen, b"<<", 3, 7),
+                token(Name, "é".as_bytes(), 3, 1),
+                token(DictOpen, b"<<", 3, 6),
                 token(DictClose, b">>", 4, 3),
             ]
         );
@@ -521,130 +418,5 @@ mod tests {
             tokenize(">>>>").unwrap(),
             vec![token(DictClose, b">>", 1, 3), token(DictClose, b">>", 1, 5),]
         );
-    }
-
-    #[test]
-    fn percent_inside_a_string_is_preserved() {
-        assert_eq!(
-            tokenize("(100% off) show").unwrap(),
-            vec![
-                token(String, b"100% off", 1, 1),
-                token(Operator, b"show", 1, 12),
-            ]
-        );
-    }
-
-    #[test]
-    fn strings_decode_escapes_octal_bytes_and_nested_parentheses() {
-        assert_eq!(
-            tokenize(r"(a(b)c\(\)\\\n\r\t\b\f\q\101\7\77\777\400\08)").unwrap(),
-            vec![token(
-                String,
-                b"a(b)c()\\\n\r\t\x08\x0cqA\x07?\xff\0\08",
-                1,
-                1
-            )]
-        );
-        assert_eq!(
-            tokenize("(a\\\nb) x").unwrap(),
-            vec![token(String, b"a\nb", 1, 1), token(Operator, b"x", 2, 4),]
-        );
-        assert_eq!(tokenize("()").unwrap(), vec![token(String, b"", 1, 1)]);
-    }
-
-    #[test]
-    fn unterminated_literals_report_the_opening_position() {
-        for source in ["\n (abc", "\n (a(b)", "\n (abc\\"] {
-            error(source, "unterminated string literal", (2, 2));
-        }
-        error("\n <AB", "unterminated hex string literal", (2, 2));
-    }
-
-    #[test]
-    fn captures_dsc_comments_and_skips_ordinary_comments() {
-        assert_eq!(
-            tokenize("%!PS-Adobe-3.0\n%%BoundingBox: 0 0 100 100\n").unwrap(),
-            vec![token(Dsc, b"BoundingBox: 0 0 100 100", 2, 3)]
-        );
-        assert_eq!(
-            tokenize("% this is a comment\n10 20 add").unwrap(),
-            vec![
-                token(Number, b"10", 2, 1),
-                token(Number, b"20", 2, 4),
-                token(Operator, b"add", 2, 7),
-            ]
-        );
-        assert_eq!(
-            tokenize("1% ) <(\rstill comment\n2").unwrap(),
-            vec![token(Number, b"1", 1, 1), token(Number, b"2", 2, 1),]
-        );
-        assert_eq!(
-            tokenize("[%%Title\r\n]%%tail").unwrap(),
-            vec![
-                token(ArrayOpen, b"[", 1, 2),
-                token(Dsc, b"Title", 1, 4),
-                token(ArrayClose, b"]", 2, 2),
-                token(Dsc, b"tail", 2, 4),
-            ]
-        );
-        assert_eq!(
-            tokenize("%%a\rb\r").unwrap(),
-            vec![token(Dsc, b"a\rb", 1, 3)]
-        );
-        assert_eq!(tokenize("%%\n").unwrap(), vec![token(Dsc, b"", 1, 3)]);
-    }
-
-    #[test]
-    fn ruby_does_not_scan_a_body_when_its_prefix_consumes_eof() {
-        for source in ["(", "<", "%", "%%"] {
-            assert!(tokenize(source).unwrap().is_empty(), "source: {source:?}");
-            assert_eq!(
-                tokenize(&format!("1 {source}")).unwrap(),
-                vec![token(Number, b"1", 1, 1)]
-            );
-        }
-    }
-
-    #[test]
-    fn hex_strings_keep_digit_case_and_odd_digit_counts() {
-        for (source, value) in [
-            ("<DEADBEEF>", "DEADBEEF"),
-            ("< 4f\n4B\t00 >", "4f4B00"),
-            ("<aB0>", "aB0"),
-            ("<>", ""),
-            ("< \t\r\n\x0c>", ""),
-        ] {
-            assert_eq!(
-                tokenize(source).unwrap(),
-                vec![token(HexString, value.as_bytes(), 1, 1)]
-            );
-        }
-        assert_eq!(
-            tokenize("<<<> >>").unwrap(),
-            vec![
-                token(DictOpen, b"<<", 1, 3),
-                token(HexString, b"", 1, 3),
-                token(DictClose, b">>", 1, 8),
-            ]
-        );
-    }
-
-    #[test]
-    fn hex_strings_discard_non_hex_bytes_and_still_track_positions() {
-        for source in ["<4g>", "<4\0>", "<4\x0b>", "<4é>", "<4%()>"] {
-            assert_eq!(
-                tokenize(source).unwrap(),
-                vec![token(HexString, b"4", 1, 1)],
-                "source: {source:?}"
-            );
-        }
-        assert_eq!(
-            tokenize("<4g\néB>next").unwrap(),
-            vec![
-                token(HexString, b"4B", 1, 1),
-                token(Operator, b"next", 2, 5),
-            ]
-        );
-        error("<4g", "unterminated hex string literal", (1, 1));
     }
 }

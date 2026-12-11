@@ -1,12 +1,9 @@
-/// Token types emitted by Ruby's `Postscript::Source::Lexer`.
+/// Core name, number, operator, and delimiter types from Ruby's lexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {
     Number,
     Operator,
     Name,
-    String,
-    HexString,
-    Dsc,
     ArrayOpen,
     ArrayClose,
     ProcOpen,
@@ -20,8 +17,7 @@ pub enum TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     /// Original bytes for numbers/operators/delimiters; names omit their
-    /// prefix, strings contain decoded bytes, hex strings contain hex digits,
-    /// and DSC comments omit `%%` and their line ending, as in Ruby.
+    /// prefix, as in Ruby.
     pub value: Vec<u8>,
     /// One-based source line; only LF advances the line.
     pub line: usize,
@@ -35,5 +31,43 @@ pub struct Token {
 impl Token {
     pub fn position(&self) -> (usize, usize) {
         (self.line, self.column)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TokenKind;
+
+    #[test]
+    fn core_token_kinds_cover_names_numbers_and_delimiters() {
+        let tokens = crate::tokenize("1 add /name [] {} << >>").unwrap();
+        let kinds: Vec<_> = tokens
+            .iter()
+            .map(|token| match token.kind {
+                TokenKind::Number => "number",
+                TokenKind::Operator => "operator",
+                TokenKind::Name => "name",
+                TokenKind::ArrayOpen => "array open",
+                TokenKind::ArrayClose => "array close",
+                TokenKind::ProcOpen => "procedure open",
+                TokenKind::ProcClose => "procedure close",
+                TokenKind::DictOpen => "dictionary open",
+                TokenKind::DictClose => "dictionary close",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "number",
+                "operator",
+                "name",
+                "array open",
+                "array close",
+                "procedure open",
+                "procedure close",
+                "dictionary open",
+                "dictionary close",
+            ]
+        );
     }
 }
