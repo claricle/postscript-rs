@@ -43,3 +43,50 @@ claricle/postscript-rs#1 tracks the roadmap for this repo: the position
 statement, coverage parity with the Ruby lexer, fuzzing, and
 qualification. The Ruby lexer stays the pure-Ruby fallback until parity
 is proven.
+
+== Token-stream parity
+
+The offline gate compares complete token streams (or lexer errors) against
+Ruby `postscript` commit `b066316aa09d9f3528711f41e86a206281db060b`.
+This revision supplies both opening-byte delimiter positions and strict hex
+validation: non-hex, non-whitespace bytes raise `invalid hex digit ... in a
+hex string` at that byte. The older `f153a2a` silently dropped these bytes.
+
+Run the gate with:
+
+[source,sh]
+----
+cargo test --test parity
+----
+
+It prints `token parity: N/M`, where M counts input fixtures and N counts
+exactly matching streams or errors. Allowlisted mismatches remain in M but
+not N. `crates/postscript-core/tests/fixtures/allowlist.tsv` lists each known
+divergence and its reason. Unlisted mismatches, missing or orphan goldens,
+missing allowlisted fixtures, and stale allowlist entries fail the test.
+Currently the two lone-`>` cases differ: Ruby raises an error and Rust skips
+the byte. No lexer behavior is changed by this harness.
+
+To install the development-only Ruby oracle and regenerate:
+
+[source,sh]
+----
+BUNDLE_GEMFILE=scripts/ruby_tokens.gemfile /Users/hassan/.rvm/bin/rvm 3.4.8 do bundle install
+BUNDLE_GEMFILE=scripts/ruby_tokens.gemfile /Users/hassan/.rvm/bin/rvm 3.4.8 do bundle exec ruby scripts/ruby_tokens.rb
+----
+
+With Ruby 3.4.8 already on PATH, omit `/Users/hassan/.rvm/bin/rvm 3.4.8 do`
+from both commands and keep the `BUNDLE_GEMFILE` setting. Repeated generation
+must produce no diff. Cargo tests need neither Ruby nor network access.
+
+The generator copies every PS/EPS input from the pinned gem's
+`spec/fixtures/` into `tests/fixtures/upstream/`, records provenance in
+`tests/fixtures/upstream.yml`, and generates adjacent `.ps.json`/`.eps.json`
+goldens for upstream and `focused/` inputs. Paths here are relative to
+`crates/postscript-core/`. Focused cases cover names, numbers, delimiters,
+byte positions, strings and escapes, hex strings, comments/DSC, and errors.
+Golden JSON has fixed key order and compact formatting: token records store
+`type`, `value` (an array of bytes, preserving non-UTF-8 decoded strings),
+`line`, `column`, and `literal`; error records store `message`, `line`, and
+`column`. The Rust test serializes the same format and compares it exactly,
+without adding a JSON dependency. Do not edit generated goldens by hand.

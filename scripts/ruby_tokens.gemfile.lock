@@ -1,0 +1,27 @@
+GIT
+  remote: https://github.com/claricle/postscript.git
+  revision: b066316aa09d9f3528711f41e86a206281db060b
+  ref: b066316aa09d9f3528711f41e86a206281db060b
+  specs:
+    postscript (0.2.1)
+      thor
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    thor (1.5.0)
+
+PLATFORMS
+  arm64-darwin-27
+  ruby
+
+DEPENDENCIES
+  postscript!
+
+CHECKSUMS
+  bundler (4.0.24) sha256=16ca64e20816a0cf151a948fb141d788602996d2b4d73577b74388fe84fa98bc
+  postscript (0.2.1)
+  thor (1.5.0) sha256=e3a9e55fe857e44859ce104a84675ab6e8cd59c650a49106a05f55f136425e73
+
+BUNDLED WITH
+  4.0.24

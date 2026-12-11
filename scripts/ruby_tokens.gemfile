@@ -1,0 +1,7 @@
+# frozen_string_literal: true
+
+source 'https://rubygems.org'
+
+# Development-only parity oracle; never loaded by cargo test.
+gem 'postscript', git: 'https://github.com/claricle/postscript.git',
+                  ref: 'b066316aa09d9f3528711f41e86a206281db060b'
