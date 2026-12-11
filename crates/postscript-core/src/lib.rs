@@ -8,6 +8,7 @@
 //! fallback (see claricle/postscript#4).
 
 pub mod lexer;
+pub mod serialize;
 pub mod token;
 pub mod vocabulary;
 
