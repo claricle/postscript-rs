@@ -21,8 +21,7 @@ pub struct Token {
     pub value: Vec<u8>,
     /// One-based source line; only LF advances the line.
     pub line: usize,
-    /// One-based byte column. Array, procedure, and dictionary delimiters
-    /// report the column immediately after the delimiter, as in Ruby.
+    /// One-based source column of the token's first byte.
     pub column: usize,
     /// True for a name introduced by `/` or `\`.
     pub literal: bool,

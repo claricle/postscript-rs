@@ -105,6 +105,7 @@ impl Lexer<'_> {
     }
 
     fn emit_delimiter(&mut self, kind: TokenKind, length: usize) {
+        let position = self.position();
         let start = self.offset;
         for _ in 0..length {
             self.advance();
@@ -112,7 +113,7 @@ impl Lexer<'_> {
         self.emit(
             kind,
             self.source[start..self.offset].to_vec(),
-            self.position(),
+            position,
             false,
         );
     }
@@ -313,29 +314,29 @@ mod tests {
         assert_eq!(
             tokenize("<< /A 1 /B 2 >>").unwrap(),
             vec![
-                token(DictOpen, b"<<", 1, 3),
+                token(DictOpen, b"<<", 1, 1),
                 token(Name, b"A", 1, 4),
                 token(Number, b"1", 1, 7),
                 token(Name, b"B", 1, 9),
                 token(Number, b"2", 1, 12),
-                token(DictClose, b">>", 1, 16),
+                token(DictClose, b">>", 1, 14),
             ]
         );
     }
 
     #[test]
-    fn adjacent_delimiters_report_end_columns_and_words_report_start_columns() {
+    fn adjacent_delimiters_and_words_start_at_opening_byte() {
         assert_eq!(
             tokenize("{1}[2]<<>>name").unwrap(),
             vec![
-                token(ProcOpen, b"{", 1, 2),
+                token(ProcOpen, b"{", 1, 1),
                 token(Number, b"1", 1, 2),
-                token(ProcClose, b"}", 1, 4),
-                token(ArrayOpen, b"[", 1, 5),
+                token(ProcClose, b"}", 1, 3),
+                token(ArrayOpen, b"[", 1, 4),
                 token(Number, b"2", 1, 5),
-                token(ArrayClose, b"]", 1, 7),
-                token(DictOpen, b"<<", 1, 9),
-                token(DictClose, b">>", 1, 11),
+                token(ArrayClose, b"]", 1, 6),
+                token(DictOpen, b"<<", 1, 7),
+                token(DictClose, b">>", 1, 9),
                 token(Operator, b"name", 1, 11),
             ]
         );
@@ -347,15 +348,15 @@ mod tests {
             tokenize("/a[/b]{/c}<</d>>/e\n/f").unwrap(),
             vec![
                 token(Name, b"a", 1, 1),
-                token(ArrayOpen, b"[", 1, 4),
+                token(ArrayOpen, b"[", 1, 3),
                 token(Name, b"b", 1, 4),
-                token(ArrayClose, b"]", 1, 7),
-                token(ProcOpen, b"{", 1, 8),
+                token(ArrayClose, b"]", 1, 6),
+                token(ProcOpen, b"{", 1, 7),
                 token(Name, b"c", 1, 8),
-                token(ProcClose, b"}", 1, 11),
-                token(DictOpen, b"<<", 1, 13),
+                token(ProcClose, b"}", 1, 10),
+                token(DictOpen, b"<<", 1, 11),
                 token(Name, b"d", 1, 13),
-                token(DictClose, b">>", 1, 17),
+                token(DictClose, b">>", 1, 15),
                 token(Name, b"e", 1, 17),
                 token(Name, b"f", 2, 1),
             ]
@@ -370,13 +371,13 @@ mod tests {
             tokenize("/é{}\r\n[]\n/é<<\n>>").unwrap(),
             vec![
                 token(Name, "é".as_bytes(), 1, 1),
-                token(ProcOpen, b"{", 1, 5),
-                token(ProcClose, b"}", 1, 6),
-                token(ArrayOpen, b"[", 2, 2),
-                token(ArrayClose, b"]", 2, 3),
+                token(ProcOpen, b"{", 1, 4),
+                token(ProcClose, b"}", 1, 5),
+                token(ArrayOpen, b"[", 2, 1),
+                token(ArrayClose, b"]", 2, 2),
                 token(Name, "é".as_bytes(), 3, 1),
-                token(DictOpen, b"<<", 3, 6),
-                token(DictClose, b">>", 4, 3),
+                token(DictOpen, b"<<", 3, 4),
+                token(DictClose, b">>", 4, 1),
             ]
         );
         let tokens = tokenize("é /名\rfoo\r\n\tbar").unwrap();
@@ -412,11 +413,11 @@ mod tests {
         assert!(tokenize(">").unwrap().is_empty());
         assert_eq!(
             tokenize(">>>").unwrap(),
-            vec![token(DictClose, b">>", 1, 3)]
+            vec![token(DictClose, b">>", 1, 1)]
         );
         assert_eq!(
             tokenize(">>>>").unwrap(),
-            vec![token(DictClose, b">>", 1, 3), token(DictClose, b">>", 1, 5),]
+            vec![token(DictClose, b">>", 1, 1), token(DictClose, b">>", 1, 3),]
         );
     }
 }
