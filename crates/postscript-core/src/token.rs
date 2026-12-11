@@ -1,4 +1,4 @@
-/// Core name, number, operator, and delimiter types from Ruby's lexer.
+/// Token kinds from Ruby's lexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {
     Number,
@@ -10,6 +10,12 @@ pub enum TokenKind {
     ProcClose,
     DictOpen,
     DictClose,
+    /// Decoded bytes of a parenthesized string.
+    String,
+    /// Hex digits in their original case, with whitespace removed.
+    HexString,
+    /// DSC line text without its opening percent signs or trailing line ending.
+    Dsc,
 }
 
 /// A token matching Ruby's `Postscript::Model::Token`.
@@ -39,7 +45,8 @@ mod tests {
 
     #[test]
     fn core_token_kinds_cover_names_numbers_and_delimiters() {
-        let tokens = crate::tokenize("1 add /name [] {} << >>").unwrap();
+        let tokens =
+            crate::tokenize("1 add /name [] {} << >> (text) <ab>\n%%Title: test\n").unwrap();
         let kinds: Vec<_> = tokens
             .iter()
             .map(|token| match token.kind {
@@ -52,6 +59,9 @@ mod tests {
                 TokenKind::ProcClose => "procedure close",
                 TokenKind::DictOpen => "dictionary open",
                 TokenKind::DictClose => "dictionary close",
+                TokenKind::String => "string",
+                TokenKind::HexString => "hex string",
+                TokenKind::Dsc => "DSC",
             })
             .collect();
         assert_eq!(
@@ -66,6 +76,9 @@ mod tests {
                 "procedure close",
                 "dictionary open",
                 "dictionary close",
+                "string",
+                "hex string",
+                "DSC",
             ]
         );
     }

@@ -8,9 +8,8 @@ pub struct LexError {
     pub source_position: (usize, usize),
 }
 
-/// Tokenize names, numbers, operators, and delimiters using Ruby's lexer rules,
-/// retaining numeric spellings and byte positions. String, hex-string, and
-/// comment bodies are not supported yet.
+/// Tokenize PostScript using Ruby's lexer rules, retaining numeric spellings
+/// and byte positions. String values may contain non-UTF-8 decoded bytes.
 pub fn tokenize(source: &str) -> Result<Vec<Token>, LexError> {
     Lexer {
         source: source.as_bytes(),
@@ -37,9 +36,12 @@ impl Lexer<'_> {
                 byte if whitespace(byte) => {
                     self.advance();
                 }
+                b'%' => self.scan_comment(),
+                b'(' => self.scan_string()?,
                 b'<' if self.source.get(self.offset + 1) == Some(&b'<') => {
                     self.emit_delimiter(TokenKind::DictOpen, 2);
                 }
+                b'<' => self.scan_hexstring()?,
                 b'>' if self.source.get(self.offset + 1) == Some(&b'>') => {
                     self.emit_delimiter(TokenKind::DictClose, 2);
                 }
@@ -56,10 +58,6 @@ impl Lexer<'_> {
                 b'{' => self.emit_delimiter(TokenKind::ProcOpen, 1),
                 b'}' => self.emit_delimiter(TokenKind::ProcClose, 1),
                 b'/' | b'\\' => self.scan_word(true),
-                byte if delimiter(byte) => {
-                    // Consume remaining delimiter bytes without scanning a body.
-                    self.advance();
-                }
                 _ => self.scan_word(false),
             }
         }
@@ -137,6 +135,131 @@ impl Lexer<'_> {
         };
         self.emit(kind, value.to_vec(), position, literal);
     }
+
+    fn scan_comment(&mut self) {
+        self.advance();
+        let dsc = self.peek() == Some(b'%');
+        if dsc {
+            self.advance();
+        }
+        // Ruby does not enter a body state if its prefix consumed EOF.
+        if self.peek().is_none() {
+            return;
+        }
+        let position = self.position();
+        let start = self.offset;
+        while self.peek().is_some_and(|b| b != b'\n') {
+            self.advance();
+        }
+        if dsc {
+            let value = &self.source[start..self.offset];
+            let value = value.strip_suffix(b"\r").unwrap_or(value);
+            self.emit(TokenKind::Dsc, value.to_vec(), position, false);
+        }
+    }
+
+    fn scan_string(&mut self) -> Result<(), LexError> {
+        let position = self.position();
+        self.advance();
+        // Match Ruby's outer loop: a lone opening byte at EOF emits nothing.
+        if self.peek().is_none() {
+            return Ok(());
+        }
+        let mut depth = 1_usize;
+        let mut value = Vec::new();
+        while let Some(byte) = self.peek() {
+            self.advance();
+            match byte {
+                b'\\' => {
+                    if let Some(escaped) = self.peek() {
+                        self.advance();
+                        value.push(self.decode_escape(escaped));
+                    }
+                }
+                b'(' => {
+                    depth += 1;
+                    value.push(byte);
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        self.emit(TokenKind::String, value, position, false);
+                        return Ok(());
+                    }
+                    value.push(byte);
+                }
+                _ => value.push(byte),
+            }
+        }
+        Err(self.error("unterminated string literal", position))
+    }
+
+    fn decode_escape(&mut self, escaped: u8) -> u8 {
+        match escaped {
+            b'n' => b'\n',
+            b'r' => b'\r',
+            b't' => b'\t',
+            b'b' => 8,
+            b'f' => 12,
+            b'0'..=b'7' => {
+                let mut octal = escaped - b'0';
+                for _ in 0..2 {
+                    let Some(digit @ b'0'..=b'7') = self.peek() else {
+                        break;
+                    };
+                    self.advance();
+                    octal = octal.wrapping_mul(8).wrapping_add(digit - b'0');
+                }
+                octal
+            }
+            _ => escaped,
+        }
+    }
+
+    fn scan_hexstring(&mut self) -> Result<(), LexError> {
+        let position = self.position();
+        self.advance();
+        if self.peek().is_none() {
+            return Ok(());
+        }
+        let mut value = Vec::new();
+        while let Some(byte) = self.peek() {
+            match byte {
+                b'>' => {
+                    self.advance();
+                    self.emit(TokenKind::HexString, value, position, false);
+                    return Ok(());
+                }
+                byte if byte.is_ascii_hexdigit() => value.push(self.advance()),
+                b' ' | b'\t' | b'\n' | b'\r' | 12 => {
+                    self.advance();
+                }
+                _ => {
+                    let digit = ruby_inspect_byte(byte);
+                    return Err(self.error(
+                        format!("invalid hex digit {digit} in a hex string"),
+                        self.position(),
+                    ));
+                }
+            }
+        }
+        Err(self.error("unterminated hex string literal", position))
+    }
+}
+
+// Ruby inspects byte.chr as a one-byte string, even for non-ASCII bytes.
+fn ruby_inspect_byte(byte: u8) -> String {
+    let escaped = match byte {
+        7 => r"\a",
+        8 => r"\b",
+        11 => r"\v",
+        27 => r"\e",
+        b'"' => r#"\""#,
+        b'\\' => r"\\",
+        b' '..=b'~' => return format!("\"{}\"", char::from(byte)),
+        _ => return format!("\"\\x{byte:02X}\""),
+    };
+    format!("\"{escaped}\"")
 }
 
 fn whitespace(byte: u8) -> bool {
@@ -193,6 +316,97 @@ mod tests {
         assert_eq!(error.message, message, "source: {source:?}");
         assert_eq!(error.to_string(), message);
         assert_eq!(error.source_position, position, "source: {source:?}");
+    }
+
+    #[test]
+    fn nested_strings_keep_percent_and_decode_escapes() {
+        assert_eq!(
+            tokenize(r"(é (100% off) \(x\) \\ \n\r\t\b\f\q)show").unwrap(),
+            vec![
+                token(
+                    String,
+                    "é (100% off) (x) \\ \n\r\t\u{8}\u{c}q".as_bytes(),
+                    1,
+                    1
+                ),
+                token(Operator, b"show", 1, 38),
+            ]
+        );
+        assert_eq!(
+            tokenize("(a\\\nb)[]").unwrap(),
+            vec![
+                token(String, b"a\nb", 1, 1),
+                token(ArrayOpen, b"[", 2, 3),
+                token(ArrayClose, b"]", 2, 4),
+            ]
+        );
+    }
+
+    #[test]
+    fn octal_escapes_consume_up_to_three_digits_and_wrap() {
+        assert_eq!(
+            tokenize(r"(\1\12\1234\400\777\78\89)").unwrap(),
+            vec![token(String, b"\x01\nS4\0\xff\x07889", 1, 1)]
+        );
+    }
+
+    #[test]
+    fn hex_strings_keep_case_and_odd_digits_without_whitespace() {
+        assert_eq!(
+            tokenize("<< /x< 4f\n4B\t\r\x0c0><>>>").unwrap(),
+            vec![
+                token(DictOpen, b"<<", 1, 1),
+                token(Name, b"x", 1, 4),
+                token(HexString, b"4f4B0", 1, 6),
+                token(HexString, b"", 2, 8),
+                token(DictClose, b">>", 2, 10),
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_hex_digits_use_ruby_byte_inspection_and_position() {
+        for (source, inspected, position) in [
+            ("<4g>", r#""g""#, (1, 3)),
+            ("<a\n é>", r#""\xC3""#, (2, 2)),
+            ("<\0>", r#""\x00""#, (1, 2)),
+            ("<\x0b>", r#""\v""#, (1, 2)),
+            ("<\x1b>", r#""\e""#, (1, 2)),
+            ("<\">", r#""\"""#, (1, 2)),
+            ("<\\>", r#""\\""#, (1, 2)),
+        ] {
+            error(
+                source,
+                &format!("invalid hex digit {inspected} in a hex string"),
+                position,
+            );
+        }
+    }
+
+    #[test]
+    fn skips_plain_comments_and_keeps_dsc_text_from_after_the_prefix() {
+        assert_eq!(
+            tokenize("%!PS\r skipped)\n[%%Title: é\r inside  \r\n]%%EOF").unwrap(),
+            vec![
+                token(ArrayOpen, b"[", 2, 1),
+                token(Dsc, "Title: é\r inside  ".as_bytes(), 2, 4),
+                token(ArrayClose, b"]", 3, 1),
+                token(Dsc, b"EOF", 3, 4),
+            ]
+        );
+        assert_eq!(tokenize("%%\n").unwrap(), vec![token(Dsc, b"", 1, 3)]);
+        assert!(tokenize("% ordinary comment").unwrap().is_empty());
+        assert!(tokenize("%%").unwrap().is_empty());
+    }
+
+    #[test]
+    fn unterminated_literal_errors_point_to_the_opening_byte() {
+        error("é (a\n(b)", "unterminated string literal", (1, 4));
+        error("\n (a\\", "unterminated string literal", (2, 2));
+        error("é <4f\n0", "unterminated hex string literal", (1, 4));
+        // Ruby never enters a body state when the opener itself reaches EOF.
+        assert!(tokenize("(").unwrap().is_empty());
+        assert!(tokenize("<").unwrap().is_empty());
     }
 
     #[test]
