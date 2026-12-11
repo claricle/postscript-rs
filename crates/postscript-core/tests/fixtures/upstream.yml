@@ -1,0 +1,23 @@
+---
+repository: https://github.com/claricle/postscript
+commit: b066316aa09d9f3528711f41e86a206281db060b
+license: BSD-2-Clause
+fixtures:
+- spec/fixtures/eps2svg/img.eps
+- spec/fixtures/ps2svg/colors.ps
+- spec/fixtures/ps2svg/example_full.ps
+- spec/fixtures/ps2svg/file.ps
+- spec/fixtures/ps2svg/img.ps
+- spec/fixtures/ps2svg/new_tests/01_paths.ps
+- spec/fixtures/ps2svg/new_tests/02_transforms.ps
+- spec/fixtures/ps2svg/new_tests/03_clipping.ps
+- spec/fixtures/ps2svg/new_tests/04_text_fonts.ps
+- spec/fixtures/ps2svg/new_tests/05_images.ps
+- spec/fixtures/ps2svg/new_tests/06_color_shading.ps
+- spec/fixtures/ps2svg/new_tests/07_patterns.ps
+- spec/fixtures/ps2svg/new_tests/08_stroke_composite.ps
+- spec/fixtures/ps2svg/new_tests/09_page_device.ps
+- spec/fixtures/ps2svg/new_tests/10_procedures_dicts.ps
+- spec/fixtures/ps2svg/new_tests/11_level2_level3.ps
+- spec/fixtures/ps2svg/new_tests/12_full_feature_test.ps
+- spec/fixtures/ps2svg/prog.ps
