@@ -90,3 +90,117 @@ Golden JSON has fixed key order and compact formatting: token records store
 `line`, `column`, and `literal`; error records store `message`, `line`, and
 `column`. The Rust test serializes the same format and compares it exactly,
 without adding a JSON dependency. Do not edit generated goldens by hand.
+
+== Performance and memory gates
+
+Run the Criterion benchmarks and allocation gate with:
+
+[source,sh]
+----
+cargo bench -p postscript-core --bench tokenize -- --noplot
+cargo test -p postscript-core --test memory -- --nocapture
+----
+
+The benchmark uses the committed parity corpus: `01_paths.ps` (802 bytes),
+`file.ps` (5,325 bytes), and `(file.ps + "\n")` repeated 197 times
+(1,049,222 bytes). It measures tokenization including allocation and destruction
+of the complete token stream; input construction is outside the timed region.
+Criterion uses 100 equal-sized samples, a 3-second warmup and a 5-second measurement period
+per input. The release profile enables LTO and one codegen unit.
+
+The memory test covers every PS/EPS parity fixture (including error paths),
+the large benchmark input, and 1 MiB of dense single-byte delimiters. Peak
+requested heap allocation must be strictly below `192 * max(input_bytes, 32)`.
+The 32-byte floor accommodates small token vectors and error messages. The
+multiple allows a token object per input byte and overlapping old/new buffers
+while the token vector grows. This is a ceiling, not a target: ordinary corpus
+inputs use much less. A thread-local counting allocator excludes input loading
+and test-runner allocations; it includes token values and transient buffers,
+conservatively counts both buffers during reallocation, and checks that all
+measured allocations are freed. It measures requested heap bytes, not RSS or
+allocator bookkeeping, and assumes tokenization remains single-threaded.
+An intentional over-budget allocation verifies that the counter detects it.
+
+`.github/workflows/perf.yml` runs on pull requests, main pushes and manual
+dispatches. It builds main and the candidate in separate harnesses using the
+same candidate benchmark source and fixture bytes, even if main does not yet
+have a benchmark target. Both run sequentially on the same Ubuntu runner with
+the same Rust toolchain and release settings. Any input whose mean time exceeds
+main's mean by more than *20%* fails the job; missing or invalid estimates also
+fail. Criterion's own change report is informational: the workflow explicitly
+checks its JSON estimates and exits unsuccessfully on regression. Estimates
+are uploaded even when the comparison fails. The threshold accommodates shared
+runner noise; investigate a failed measurement with repeated runs on an idle
+machine before attributing it to a code change.
+
+To exercise the failure path, manually dispatch `performance` with
+`deliberate_slowdown: true`. It runs tokenization twice per candidate iteration
+and must fail the comparison step. A normal dispatch on main compares main
+against itself and should pass. The comparator also tests equality, the 20%
+boundary, a 21% regression and doubled runtime on every run.
+
+For local historical comparisons, use Criterion's
+https://bheisler.github.io/criterion.rs/book/user_guide/command_line_options.html[baseline options]:
+run the same harness and inputs against main with `--save-baseline main`, then
+against the candidate with `--baseline main`, retaining `target/criterion`.
+These flags display changes; the workflow's explicit comparator supplies the
+failure exit status.
+
+=== Recorded baseline
+
+Initial main baseline, commit `f2e63b5e6ee4f5e4f020b0f77d7de9e97bd18dee`,
+measured on 2026-12-11 on an arm64 macOS development host with
+`rustc 1.99.1 (58cf8f9c3 2026-10-13)` and Criterion 0.5.1:
+
+[cols="1,1,1,1",options="header"]
+|===
+|Input |Bytes |Mean time |Peak requested heap bytes
+|small |802 |3.248 us |9,573
+|5kb |5,325 |24.054 us |76,966
+|1mb |1,049,222 |5.801 ms |19,703,254
+|===
+
+Timings come from Criterion's `mean.point_estimate`; memory comes from the
+counting-allocator test. The dense-delimiter stress input (1,048,576 bytes)
+peaked at 76,021,761 bytes. These local measurements are reference numbers,
+not fixed CI limits: CI regenerates its main baseline on the same runner as
+the candidate, since host load and hardware affect wall-clock time.
+
+=== Comparing with Ruby
+
+The gem's `benchmark/parse.rb` measures `Postscript.parse`, including work above
+the lexer. In a checkout of the gem, run `bundle exec ruby benchmark/parse.rb
+--engine ruby` and record its revision, Ruby version and platform. Its native
+engine option measures parsanol, not this Rust backend. Do not interpret a
+whole-parser timing difference as a lexer speedup.
+
+For a lexer-only comparison on exactly the Rust inputs, install the pinned
+Ruby oracle as described above, then run from this repository with Ruby 3.4.8:
+
+[source,sh]
+----
+BUNDLE_GEMFILE=scripts/ruby_tokens.gemfile bundle exec ruby - <<'RUBY'
+require "benchmark"
+require "postscript"
+root = "crates/postscript-core/tests/fixtures/upstream/ps2svg"
+medium = File.binread("#{root}/file.ps")
+inputs = {
+  "small" => File.binread("#{root}/new_tests/01_paths.ps"),
+  "5kb" => medium,
+  "1mb" => (medium + "\n") * 197
+}
+puts "Ruby #{RUBY_VERSION}, #{RUBY_PLATFORM}"
+inputs.each do |name, source|
+  10.times { Postscript::Source::Lexer.tokenize(source) }
+  count = source.bytesize > 100_000 ? 20 : 1_000
+  seconds = Benchmark.realtime do
+    count.times { Postscript::Source::Lexer.tokenize(source) }
+  end / count
+  puts "#{name}: #{source.bytesize} bytes, #{seconds * 1_000_000} us/iteration"
+end
+RUBY
+----
+
+Run both languages on the same idle host; report versions, input sizes and
+repeated measurements. Ruby uses its normal garbage collection while Rust
+drops each result immediately. No Ruby speedup is claimed by this gate.

@@ -41,10 +41,12 @@ File.write(File.join(root, 'upstream.yml'), {
 # Canonical JSON: fixed key order, compact records, byte arrays for values.
 # This keeps the offline Rust test dependency-free, including binary strings.
 paths = Dir.glob('{upstream,focused}/**/*.{ps,eps}', base: root).sort
-paths.each do |path|
+headers = paths.map do |path|
   source = File.binread(File.join(root, path))
+  source_tokens = nil
   result = begin
-    tokens = Postscript::Source::Lexer.tokenize(source).map do |token|
+    source_tokens = Postscript::Source::Lexer.tokenize(source)
+    tokens = source_tokens.map do |token|
       { type: token.type, value: token.value.bytes, line: token.line,
         column: token.column, literal: token.literal }
     end
@@ -53,5 +55,22 @@ paths.each do |path|
     { error: { message: e.message, line: e.source_position[0], column: e.source_position[1] } }
   end
   File.write(File.join(root, "#{path}.json"), "#{JSON.generate(result)}\n")
+  header = begin
+    if source_tokens
+      Postscript::Source::AstBuilder.build(source_tokens).header.to_h.transform_values do |value|
+        case value
+        when Array then value.map { |coordinate| [coordinate].pack('G').unpack1('H*') }
+        when String then value.bytes
+        when Hash then value.keys.sort.map(&:bytes)
+        when Integer then value.to_s
+        else value
+        end
+      end
+    end
+  rescue Postscript::SyntaxError => e
+    { syntax_error: e.message }
+  end
+  "#{path}\t#{JSON.generate(header)}"
 end
+File.write(File.join(root, 'dsc_headers.tsv'), "#{headers.join("\n")}\n")
 puts "Generated #{paths.length} Ruby goldens at #{revision}"
