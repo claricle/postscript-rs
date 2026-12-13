@@ -9,6 +9,7 @@
 
 pub mod dsc;
 pub mod lexer;
+pub mod serialize;
 pub mod token;
 pub mod vocabulary;
 
