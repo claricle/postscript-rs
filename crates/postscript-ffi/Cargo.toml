@@ -3,6 +3,7 @@ name = "postscript-ffi"
 description = "C ABI surface for postscript-core (FFI consumers: the postscript gem binding)"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -69,6 +69,31 @@ NUL terminated and remain valid until their owning handle is freed.
 Header creation returns NULL on a caught panic; accessors return the
 sentinels documented in the generated C header.
 
+== OS and architecture qualification
+
+The stable CI qualification matrix runs the workspace tests (including offline
+token/DSC parity and C ABI/header checks), formatting and Clippy, and builds
+`postscript-ffi` as both a shared library (`cdylib`) and a static library
+(`staticlib`) on every target below. Each test executable runs on the listed
+runner; these are not compile-only checks.
+
+[cols="1,2,1",options="header"]
+|===
+|Platform |Rust target |GitHub runner
+|Linux x86_64 (glibc) |`x86_64-unknown-linux-gnu` |`ubuntu-24.04`
+|Linux ARM64 (glibc) |`aarch64-unknown-linux-gnu` |`ubuntu-24.04-arm`
+|Linux x86_64 (musl) |`x86_64-unknown-linux-musl` |`ubuntu-24.04`
+|macOS ARM64 |`aarch64-apple-darwin` |`macos-15`
+|macOS x86_64 |`x86_64-apple-darwin` |`macos-15-intel`
+|Windows x86_64 (MSVC) |`x86_64-pc-windows-msvc` |`windows-2022`
+|===
+
+The musl job runs in an Alpine container on the Ubuntu runner, using Alpine's
+musl-native GCC and runtime. It sets `RUSTFLAGS=-C target-feature=-crt-static`
+so it can build the shared library.
+Its executables and shared library therefore require the musl runtime; this
+job does not qualify fully static executables.
+
 == Token-stream parity
 
 The offline gate compares complete token streams (or lexer errors) against
