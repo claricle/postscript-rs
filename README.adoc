@@ -88,8 +88,9 @@ runner; these are not compile-only checks.
 |Windows x86_64 (MSVC) |`x86_64-pc-windows-msvc` |`windows-2022`
 |===
 
-The musl job installs `musl-tools`, links with `musl-gcc`, and sets
-`RUSTFLAGS=-C target-feature=-crt-static` so it can build the shared library.
+The musl job runs in an Alpine container on the Ubuntu runner, using Alpine's
+musl-native GCC and runtime. It sets `RUSTFLAGS=-C target-feature=-crt-static`
+so it can build the shared library.
 Its executables and shared library therefore require the musl runtime; this
 job does not qualify fully static executables.
 
