@@ -67,10 +67,19 @@ impl From<TokenKind> for PostscriptRsTokenKind {
 /// embedded NUL or non-UTF-8 bytes. Empty buffers always have ptr = NULL, len = 0.
 /// Nonempty buffers live until their owning result or header handle is freed.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct PostscriptRsBytes {
     pub ptr: *const u8,
     pub len: usize,
+}
+
+impl Default for PostscriptRsBytes {
+    fn default() -> Self {
+        Self {
+            ptr: std::ptr::null(),
+            len: 0,
+        }
+    }
 }
 
 impl PostscriptRsBytes {
