@@ -14,12 +14,7 @@ pub fn level(name: &str) -> Option<u8> {
     OPERATORS.lines().find_map(|line| {
         let (keyword, value) = line.trim().strip_prefix('"')?.split_once("\": ")?;
         if keyword == name {
-            Some(
-                value
-                    .trim_end_matches(',')
-                    .parse()
-                    .expect("generated operator level must be an integer"),
-            )
+            value.trim_end_matches(',').parse().ok()
         } else {
             None
         }
