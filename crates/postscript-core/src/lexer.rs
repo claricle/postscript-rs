@@ -38,11 +38,11 @@ impl Lexer<'_> {
                 }
                 b'%' => self.scan_comment(),
                 b'(' => self.scan_string()?,
-                b'<' if self.source.get(self.offset + 1) == Some(&b'<') => {
+                b'<' if self.source.get(self.offset.saturating_add(1)) == Some(&b'<') => {
                     self.emit_delimiter(TokenKind::DictOpen, 2);
                 }
                 b'<' => self.scan_hexstring()?,
-                b'>' if self.source.get(self.offset + 1) == Some(&b'>') => {
+                b'>' if self.source.get(self.offset.saturating_add(1)) == Some(&b'>') => {
                     self.emit_delimiter(TokenKind::DictClose, 2);
                 }
                 b'>' => {
@@ -68,17 +68,15 @@ impl Lexer<'_> {
         self.source.get(self.offset).copied()
     }
 
-    // All callers check for EOF before advancing.
-    fn advance(&mut self) -> u8 {
-        let byte = self.source[self.offset];
-        self.offset += 1;
+    fn advance(&mut self) {
+        let Some(byte) = self.peek() else { return };
+        self.offset = self.offset.saturating_add(1);
         if byte == b'\n' {
-            self.line += 1;
+            self.line = self.line.saturating_add(1);
             self.column = 1;
         } else {
-            self.column += 1;
+            self.column = self.column.saturating_add(1);
         }
-        byte
     }
 
     fn position(&self) -> (usize, usize) {
@@ -110,7 +108,10 @@ impl Lexer<'_> {
         }
         self.emit(
             kind,
-            self.source[start..self.offset].to_vec(),
+            self.source
+                .get(start..self.offset)
+                .unwrap_or_default()
+                .to_vec(),
             position,
             false,
         );
@@ -125,7 +126,7 @@ impl Lexer<'_> {
         while self.peek().is_some_and(|b| !whitespace(b) && !delimiter(b)) {
             self.advance();
         }
-        let value = &self.source[start..self.offset];
+        let value = self.source.get(start..self.offset).unwrap_or_default();
         let kind = if literal {
             TokenKind::Name
         } else if number(value) {
@@ -152,7 +153,7 @@ impl Lexer<'_> {
             self.advance();
         }
         if dsc {
-            let value = &self.source[start..self.offset];
+            let value = self.source.get(start..self.offset).unwrap_or_default();
             let value = value.strip_suffix(b"\r").unwrap_or(value);
             self.emit(TokenKind::Dsc, value.to_vec(), position, false);
         }
@@ -177,11 +178,11 @@ impl Lexer<'_> {
                     }
                 }
                 b'(' => {
-                    depth += 1;
+                    depth = depth.saturating_add(1);
                     value.push(byte);
                 }
                 b')' => {
-                    depth -= 1;
+                    depth = depth.saturating_sub(1);
                     if depth == 0 {
                         self.emit(TokenKind::String, value, position, false);
                         return Ok(());
@@ -202,13 +203,15 @@ impl Lexer<'_> {
             b'b' => 8,
             b'f' => 12,
             b'0'..=b'7' => {
-                let mut octal = escaped - b'0';
+                let mut octal = escaped.saturating_sub(b'0');
                 for _ in 0..2 {
                     let Some(digit @ b'0'..=b'7') = self.peek() else {
                         break;
                     };
                     self.advance();
-                    octal = octal.wrapping_mul(8).wrapping_add(digit - b'0');
+                    octal = octal
+                        .wrapping_mul(8)
+                        .wrapping_add(digit.saturating_sub(b'0'));
                 }
                 octal
             }
@@ -230,7 +233,10 @@ impl Lexer<'_> {
                     self.emit(TokenKind::HexString, value, position, false);
                     return Ok(());
                 }
-                byte if byte.is_ascii_hexdigit() => value.push(self.advance()),
+                byte if byte.is_ascii_hexdigit() => {
+                    self.advance();
+                    value.push(byte);
+                }
                 b' ' | b'\t' | b'\n' | b'\r' | 12 => {
                     self.advance();
                 }
@@ -273,23 +279,23 @@ fn delimiter(byte: u8) -> bool {
 /// Ruby NUMBER_RE: [-+]?(digits '.' digits* | '.' digits | digits)([eE][-+]?digits)?
 fn number(mut value: &[u8]) -> bool {
     if matches!(value.first(), Some(b'+' | b'-')) {
-        value = &value[1..];
+        value = value.get(1..).unwrap_or_default();
     }
     let integer = value.iter().take_while(|b| b.is_ascii_digit()).count();
-    value = &value[integer..];
+    value = value.get(integer..).unwrap_or_default();
     let mut fraction = 0;
     if value.first() == Some(&b'.') {
-        value = &value[1..];
+        value = value.get(1..).unwrap_or_default();
         fraction = value.iter().take_while(|b| b.is_ascii_digit()).count();
-        value = &value[fraction..];
+        value = value.get(fraction..).unwrap_or_default();
     }
-    if integer + fraction == 0 {
+    if integer == 0 && fraction == 0 {
         return false;
     }
     if matches!(value.first(), Some(b'e' | b'E')) {
-        value = &value[1..];
+        value = value.get(1..).unwrap_or_default();
         if matches!(value.first(), Some(b'+' | b'-')) {
-            value = &value[1..];
+            value = value.get(1..).unwrap_or_default();
         }
         return !value.is_empty() && value.iter().all(u8::is_ascii_digit);
     }

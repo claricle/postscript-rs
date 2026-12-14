@@ -35,14 +35,16 @@ impl Header {
         let mut depth = 0usize;
         for token in tokens {
             match token.kind {
-                TokenKind::ArrayOpen | TokenKind::ProcOpen | TokenKind::DictOpen => depth += 1,
+                TokenKind::ArrayOpen | TokenKind::ProcOpen | TokenKind::DictOpen => {
+                    depth = depth.saturating_add(1)
+                }
                 TokenKind::ArrayClose | TokenKind::ProcClose | TokenKind::DictClose => {
                     depth = depth.saturating_sub(1);
                 }
                 TokenKind::Dsc => {
-                    counts.seen += 1;
+                    counts.seen = counts.seen.saturating_add(1);
                     if depth == 0 {
-                        counts.applied += 1;
+                        counts.applied = counts.applied.saturating_add(1);
                         header.apply(&token.value);
                     }
                 }
@@ -57,9 +59,10 @@ impl Header {
         if text.starts_with(b"EOF") || text.starts_with(b"EndComments") {
             return;
         }
-        if let Some(colon) = text.iter().position(|&byte| byte == b':') {
-            let value = trim(&text[colon + 1..], whitespace);
-            let recognized = match &text[..colon] {
+        let mut parts = text.splitn(2, |&byte| byte == b':');
+        if let (Some(key), Some(value)) = (parts.next(), parts.next()) {
+            let value = trim(value, whitespace);
+            let recognized = match key {
                 b"BoundingBox" => assign(&mut self.bounding_box, bounding_box(value)),
                 b"HiResBoundingBox" => assign(&mut self.hires_bounding_box, bounding_box(value)),
                 b"Title" => assign(&mut self.title, text_value(value)),
@@ -101,11 +104,17 @@ fn whitespace(byte: u8) -> bool {
 }
 
 fn trim(mut bytes: &[u8], predicate: impl Fn(u8) -> bool) -> &[u8] {
-    while bytes.first().is_some_and(|&byte| predicate(byte)) {
-        bytes = &bytes[1..];
+    while let Some((&first, rest)) = bytes.split_first() {
+        if !predicate(first) {
+            break;
+        }
+        bytes = rest;
     }
-    while bytes.last().is_some_and(|&byte| predicate(byte)) {
-        bytes = &bytes[..bytes.len() - 1];
+    while let Some((&last, rest)) = bytes.split_last() {
+        if !predicate(last) {
+            break;
+        }
+        bytes = rest;
     }
     bytes
 }
@@ -149,32 +158,37 @@ fn ruby_float(word: &[u8]) -> f64 {
     let sign = usize::from(matches!(word.first(), Some(b'+' | b'-')));
     let mut end = sign;
     let digits = |start| {
-        word[start..]
+        word.get(start..)
+            .unwrap_or_default()
             .iter()
             .take_while(|byte| byte.is_ascii_digit())
             .count()
     };
-    end += digits(end);
-    let integral = end - sign;
+    end = end.saturating_add(digits(end));
+    let integral = end.saturating_sub(sign);
     let fractional = if word.get(end) == Some(&b'.') {
-        let count = digits(end + 1);
-        end += 1 + count;
+        let count = digits(end.saturating_add(1));
+        end = end.saturating_add(1).saturating_add(count);
         count
     } else {
         0
     };
-    if integral + fractional == 0 {
+    if integral == 0 && fractional == 0 {
         return 0.0;
     }
     if matches!(word.get(end), Some(b'e' | b'E')) {
-        let exponent = end + 1;
-        let start = exponent + usize::from(matches!(word.get(exponent), Some(b'+' | b'-')));
+        let exponent = end.saturating_add(1);
+        let start =
+            exponent.saturating_add(usize::from(matches!(word.get(exponent), Some(b'+' | b'-'))));
         let count = digits(start);
         if count != 0 {
-            end = start + count;
+            end = start.saturating_add(count);
         }
     }
-    std::str::from_utf8(&word[..end]).unwrap().parse().unwrap()
+    word.get(..end)
+        .and_then(|prefix| std::str::from_utf8(prefix).ok())
+        .and_then(|prefix| prefix.parse().ok())
+        .unwrap_or(0.0)
 }
 
 #[cfg(test)]

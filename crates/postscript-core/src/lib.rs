@@ -1,3 +1,14 @@
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::panic,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )
+)]
+
 //! PostScript tokenizer/parser — Rust port of the Ruby
 //! `lib/postscript/source/{lexer,ast_builder}.rb` pair.
 //!
@@ -15,3 +26,10 @@ pub mod vocabulary;
 
 pub use lexer::{tokenize, LexError};
 pub use token::{Token, TokenKind};
+
+#[cfg(test)]
+extern crate self as postscript_core;
+
+#[cfg(test)]
+#[path = "../../../fuzz/replay.rs"]
+mod fuzz_replay;

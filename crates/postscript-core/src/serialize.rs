@@ -37,8 +37,9 @@ fn ruby_near_half(value: f64) -> Option<String> {
         return None;
     }
     let bits = magnitude.to_bits();
-    let binary_exponent = (bits >> 52) as i32 - 1023;
-    let mantissa = f64::from_bits((bits & ((1 << 52) - 1)) | (1023 << 52));
+    let binary_exponent = (bits >> 52) as i32;
+    let binary_exponent = binary_exponent.saturating_sub(1023);
+    let mantissa = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023 << 52));
     // Use Ruby's decimal exponent estimate before scaling. Its correction
     // below 1 increases the error window by one operation.
     let mut exponent = ((mantissa - 1.5) * 0.289_529_654_602_168
@@ -46,10 +47,10 @@ fn ruby_near_half(value: f64) -> Option<String> {
         + f64::from(binary_exponent) * std::f64::consts::LOG10_2)
         .floor() as i32;
     if exponent >= 0 && magnitude < 10_f64.powi(exponent) {
-        exponent -= 1;
+        exponent = exponent.saturating_sub(1);
     }
-    let mut digits = exponent + 5;
-    let scale = 10_f64.powi(exponent.abs());
+    let mut digits = exponent.saturating_add(5);
+    let scale = 10_f64.powi(exponent.saturating_abs());
     let mut digit = if exponent >= 0 {
         magnitude / scale
     } else {
@@ -57,25 +58,25 @@ fn ruby_near_half(value: f64) -> Option<String> {
     };
     let mut operations = 2.0;
     if exponent < 0 && digit < 1.0 {
-        digits -= 1;
+        digits = digits.saturating_sub(1);
         digit *= 10.0;
         operations += 1.0;
     }
     if !(1..=14).contains(&digits) {
         return None;
     }
-    let epsilon = (operations * digit + 7.0) * f64::EPSILON * 10_f64.powi(digits - 1);
+    let epsilon = (operations * digit + 7.0) * f64::EPSILON * 10_f64.powi(digits.saturating_sub(1));
     let mut units = 0_u64;
     for index in 0..digits {
         let integer = digit as u64;
-        units = units * 10 + integer;
+        units = units.saturating_mul(10).saturating_add(integer);
         digit -= integer as f64;
-        if index + 1 < digits {
+        if index.saturating_add(1) < digits {
             digit *= 10.0;
         }
     }
     if (0.5 - epsilon..=0.5 + epsilon).contains(&digit) {
-        units += units % 2;
+        units = units.saturating_add(units % 2);
         let sign = if value.is_sign_negative() { "-" } else { "" };
         Some(format!("{sign}{}.{:04}", units / 10_000, units % 10_000))
     } else {
@@ -91,7 +92,7 @@ pub fn format_integer(value: i128) -> String {
 /// Emit a parenthesized string using Ruby's escapes. The output may contain
 /// non-UTF-8 bytes.
 pub fn emit_string(value: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(value.len() + 2);
+    let mut output = Vec::with_capacity(value.len().saturating_add(2));
     output.push(b'(');
     for &byte in value {
         match byte {
@@ -125,7 +126,11 @@ pub fn emit_name(value: &[u8], literal: bool) -> Vec<u8> {
 /// string and hex closing delimiters must be located in the source.
 pub fn source_spellings<'a>(tokens: &[Token], source: &'a str) -> Vec<Option<&'a str>> {
     let line_starts: Vec<_> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(offset, _)| offset + 1))
+        .chain(
+            source
+                .match_indices('\n')
+                .map(|(offset, _)| offset.saturating_add(1)),
+        )
         .collect();
     tokens
         .iter()
@@ -140,9 +145,9 @@ pub fn source_spellings<'a>(tokens: &[Token], source: &'a str) -> Vec<Option<&'a
             let tail = source.get(start..)?;
             let length = match token.kind {
                 TokenKind::String => string_length(tail.as_bytes())?,
-                TokenKind::HexString => tail.find('>')? + 1,
+                TokenKind::HexString => tail.find('>')?.checked_add(1)?,
                 TokenKind::Dsc => tail.find('\n').unwrap_or(tail.len()),
-                TokenKind::Name => token.value.len() + usize::from(token.literal),
+                TokenKind::Name => token.value.len().checked_add(usize::from(token.literal))?,
                 _ => token.value.len(),
             };
             tail.get(..length)
@@ -152,17 +157,17 @@ pub fn source_spellings<'a>(tokens: &[Token], source: &'a str) -> Vec<Option<&'a
 
 fn string_length(bytes: &[u8]) -> Option<usize> {
     let mut body = bytes.strip_prefix(b"(")?.iter().enumerate();
-    let mut depth = 1;
+    let mut depth = 1_usize;
     while let Some((offset, byte)) = body.next() {
         match byte {
             b'\\' => {
                 body.next();
             }
-            b'(' => depth += 1,
+            b'(' => depth = depth.saturating_add(1),
             b')' => {
-                depth -= 1;
+                depth = depth.saturating_sub(1);
                 if depth == 0 {
-                    return Some(offset + 2);
+                    return offset.checked_add(2);
                 }
             }
             _ => {}
@@ -179,7 +184,9 @@ pub fn serialize(tokens: &[Token], source: Option<&str>) -> Result<String, FromU
     let spellings = source.map(|source| source_spellings(tokens, source));
     let mut output = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
-        let spelling = spellings.as_ref().and_then(|spellings| spellings[index]);
+        let spelling = spellings
+            .as_ref()
+            .and_then(|spellings| spellings.get(index).copied().flatten());
         match (token.kind, spelling) {
             (TokenKind::String, Some(text)) if string_matches(text, token) => {
                 output.extend_from_slice(text.as_bytes());
@@ -223,7 +230,10 @@ fn octal_string(value: &[u8]) -> String {
                 output.push(char::from(byte));
             }
             b' '..=b'~' => output.push(char::from(byte)),
-            _ => write!(output, "\\{byte:03o}").expect("writing to String cannot fail"),
+            _ => {
+                // String's fmt::Write implementation always returns Ok.
+                let _ = write!(output, "\\{byte:03o}");
+            }
         }
     }
     output.push(')');

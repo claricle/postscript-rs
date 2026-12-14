@@ -1,0 +1,36 @@
+name: fuzz
+
+on:
+  pull_request:
+  schedule:
+    - cron: '27 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [tokenize, dsc]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+          FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '900' || '60' }}
+        run: |
+          corpus="$RUNNER_TEMP/fuzz-corpus"
+          cp -R fuzz/seeds "$corpus"
+          cargo fuzz run "$FUZZ_TARGET" "$corpus" -- -max_total_time="$FUZZ_SECONDS" -timeout=10
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-${{ matrix.target }}-reproducer
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
