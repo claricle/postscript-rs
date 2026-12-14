@@ -1,10 +1,10 @@
-//! C ABI for UTF-8 PostScript input and byte-valued tokens.
+//! C ABI for UTF-8 PostScript input, byte-valued tokens, and DSC headers.
 //!
 //! Handles own all returned buffers. Views are read-only, are not NUL
 //! terminated, and remain valid until the handle is freed. No Rust panic may
 //! unwind across an ABI boundary; invalid foreign pointers remain caller errors.
 
-use postscript_core::{tokenize, LexError, Token, TokenKind};
+use postscript_core::{dsc::Header, tokenize, LexError, Token, TokenKind};
 use std::{
     os::raw::c_char,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -65,7 +65,7 @@ impl From<TokenKind> for PostscriptRsTokenKind {
 
 /// Borrowed, read-only bytes; never free ptr. Not NUL terminated and may contain
 /// embedded NUL or non-UTF-8 bytes. Empty buffers always have ptr = NULL, len = 0.
-/// Nonempty buffers live until their result handle is freed.
+/// Nonempty buffers live until their owning result or header handle is freed.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PostscriptRsBytes {
@@ -108,6 +108,51 @@ pub struct PostscriptRsError {
     pub message: PostscriptRsBytes,
     pub line: usize,
     pub column: usize,
+}
+
+/// Optional bounding box in core coordinate order. present is 1 when set,
+/// otherwise 0 with all values zero. A present all-zero box is valid.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PostscriptRsBoundingBox {
+    pub values: [f64; 4],
+    pub present: u8,
+}
+
+impl From<Option<[f64; 4]>> for PostscriptRsBoundingBox {
+    fn from(value: Option<[f64; 4]>) -> Self {
+        Self {
+            values: value.unwrap_or_default(),
+            present: u8::from(value.is_some()),
+        }
+    }
+}
+
+/// Borrowed document fields from the core DSC Header. Missing text/numeric
+/// fields have NULL ptr and zero len. Text retains its bytes; numeric fields
+/// are canonical unsigned decimal strings, with no machine-integer size limit.
+/// page_count and pages are the first and second values of the core Pages field.
+/// epsf is the core boolean (0 or 1); the core currently defaults it to false.
+/// All byte views remain valid until the owning header handle is freed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PostscriptRsHeaderView {
+    pub bounding_box: PostscriptRsBoundingBox,
+    pub hires_bounding_box: PostscriptRsBoundingBox,
+    pub title: PostscriptRsBytes,
+    pub creator: PostscriptRsBytes,
+    pub creation_date: PostscriptRsBytes,
+    pub page_count: PostscriptRsBytes,
+    pub pages: PostscriptRsBytes,
+    pub language_level: PostscriptRsBytes,
+    pub epsf: u8,
+}
+
+/// Opaque owner of a DSC header, independent of its source token result.
+/// Free exactly once with postscript_rs_header_free, never result_free.
+pub struct PostscriptRsHeader {
+    data: Header,
+    custom: Vec<Vec<u8>>,
 }
 
 /// Opaque owner of a token stream or an error. Free exactly once with
@@ -282,6 +327,124 @@ pub unsafe extern "C" fn postscript_rs_result_free(result: *mut PostscriptRsResu
         if !result.is_null() {
             // SAFETY: the caller transfers exclusive ownership of this handle.
             drop(unsafe { Box::from_raw(result) });
+        }
+    });
+}
+
+/// Build an owned document header using core Header::from_tokens on a successful
+/// token result. The result remains usable and may be freed after this call;
+/// the header owns its data. Each call creates a separate header handle.
+/// Returns NULL for NULL, an error result, or a caught Rust panic. Check
+/// result_status before extraction to distinguish input/lexer errors.
+/// An empty successful token stream yields a valid header with absent fields.
+///
+/// # Safety
+/// result must be NULL or a live token result, not freed during this call.
+#[no_mangle]
+pub unsafe extern "C" fn postscript_rs_header(
+    result: *const PostscriptRsResult,
+) -> *mut PostscriptRsHeader {
+    boundary(ptr::null_mut(), || {
+        // SAFETY: the caller guarantees a live handle or NULL.
+        let Some(result) = (unsafe { result.as_ref() }) else {
+            return ptr::null_mut();
+        };
+        if result.status != PostscriptRsStatus::Ok {
+            return ptr::null_mut();
+        }
+        let (mut data, _) = Header::from_tokens(&result.tokens);
+        // Preserve the core's sorted, unique keys with constant-time indexing.
+        let custom = std::mem::take(&mut data.custom).into_iter().collect();
+        Box::into_raw(Box::new(PostscriptRsHeader { data, custom }))
+    })
+}
+
+/// Borrow all standard header fields. NULL or a caught panic yields an all-zero
+/// view with absent fields. Views remain valid across subsequent accessor calls.
+///
+/// # Safety
+/// header must be NULL or a live handle from postscript_rs_header, not freed
+/// during this call. This contract applies to every header accessor.
+#[no_mangle]
+pub unsafe extern "C" fn postscript_rs_header_view(
+    header: *const PostscriptRsHeader,
+) -> PostscriptRsHeaderView {
+    boundary(PostscriptRsHeaderView::default(), || {
+        // SAFETY: the caller guarantees a live handle or NULL.
+        unsafe { header.as_ref() }.map_or_else(PostscriptRsHeaderView::default, |header| {
+            let data = &header.data;
+            PostscriptRsHeaderView {
+                bounding_box: data.bounding_box.into(),
+                hires_bounding_box: data.hires_bounding_box.into(),
+                title: PostscriptRsBytes::new(data.title.as_deref().unwrap_or_default()),
+                creator: PostscriptRsBytes::new(data.creator.as_deref().unwrap_or_default()),
+                creation_date: PostscriptRsBytes::new(
+                    data.creation_date.as_deref().unwrap_or_default(),
+                ),
+                page_count: PostscriptRsBytes::new(
+                    data.page_count.as_deref().unwrap_or_default().as_bytes(),
+                ),
+                pages: PostscriptRsBytes::new(data.pages.as_deref().unwrap_or_default().as_bytes()),
+                language_level: PostscriptRsBytes::new(
+                    data.language_level
+                        .as_deref()
+                        .unwrap_or_default()
+                        .as_bytes(),
+                ),
+                epsf: u8::from(data.epsf),
+            }
+        })
+    })
+}
+
+/// Number of custom keys, or zero for NULL or a caught panic. Each key maps to
+/// true in the core header; keys are unique and sorted lexicographically by byte.
+///
+/// # Safety
+/// header must be NULL or a live header handle, not freed during this call.
+#[no_mangle]
+pub unsafe extern "C" fn postscript_rs_header_custom_count(
+    header: *const PostscriptRsHeader,
+) -> usize {
+    boundary(0, || {
+        // SAFETY: the caller guarantees a live handle or NULL.
+        unsafe { header.as_ref() }.map_or(0, |header| header.custom.len())
+    })
+}
+
+/// Borrow custom key index (zero-based). NULL, an out-of-range index, or a caught
+/// panic yields empty bytes. Empty keys are also valid; use custom_count to check
+/// index validity. The view remains valid until the header handle is freed.
+///
+/// # Safety
+/// header must be NULL or a live header handle, not freed during this call.
+#[no_mangle]
+pub unsafe extern "C" fn postscript_rs_header_custom(
+    header: *const PostscriptRsHeader,
+    index: usize,
+) -> PostscriptRsBytes {
+    boundary(PostscriptRsBytes::default(), || {
+        // SAFETY: the caller guarantees a live handle or NULL.
+        unsafe { header.as_ref() }
+            .and_then(|header| header.custom.get(index))
+            .map_or_else(PostscriptRsBytes::default, |key| {
+                PostscriptRsBytes::new(key)
+            })
+    })
+}
+
+/// Free a header and all its buffers. NULL is a no-op. Catches Rust panics.
+///
+/// # Safety
+/// A non-NULL header must be an unfreed handle from postscript_rs_header, freed
+/// exactly once. No accessor call or borrowed buffer may be in use while freeing.
+/// All header views become invalid when this function is called.
+#[no_mangle]
+pub unsafe extern "C" fn postscript_rs_header_free(header: *mut PostscriptRsHeader) {
+    boundary((), || {
+        if !header.is_null() {
+            // SAFETY: the caller transfers exclusive ownership of this handle.
+            drop(unsafe { Box::from_raw(header) });
         }
     });
 }

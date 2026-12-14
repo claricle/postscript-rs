@@ -56,6 +56,12 @@ typedef uint32_t PostscriptRsTokenKind;
 #endif // __cplusplus
 
 /**
+ * Opaque owner of a DSC header, independent of its source token result.
+ * Free exactly once with postscript_rs_header_free, never result_free.
+ */
+typedef struct PostscriptRsHeader PostscriptRsHeader;
+
+/**
  * Opaque owner of a token stream or an error. Free exactly once with
  * postscript_rs_result_free. Never free the borrowed views separately.
  */
@@ -64,7 +70,7 @@ typedef struct PostscriptRsResult PostscriptRsResult;
 /**
  * Borrowed, read-only bytes; never free ptr. Not NUL terminated and may contain
  * embedded NUL or non-UTF-8 bytes. Empty buffers always have ptr = NULL, len = 0.
- * Nonempty buffers live until their result handle is freed.
+ * Nonempty buffers live until their owning result or header handle is freed.
  */
 typedef struct PostscriptRsBytes {
   const uint8_t *ptr;
@@ -94,6 +100,35 @@ typedef struct PostscriptRsError {
   size_t line;
   size_t column;
 } PostscriptRsError;
+
+/**
+ * Optional bounding box in core coordinate order. present is 1 when set,
+ * otherwise 0 with all values zero. A present all-zero box is valid.
+ */
+typedef struct PostscriptRsBoundingBox {
+  double values[4];
+  uint8_t present;
+} PostscriptRsBoundingBox;
+
+/**
+ * Borrowed document fields from the core DSC Header. Missing text/numeric
+ * fields have NULL ptr and zero len. Text retains its bytes; numeric fields
+ * are canonical unsigned decimal strings, with no machine-integer size limit.
+ * page_count and pages are the first and second values of the core Pages field.
+ * epsf is the core boolean (0 or 1); the core currently defaults it to false.
+ * All byte views remain valid until the owning header handle is freed.
+ */
+typedef struct PostscriptRsHeaderView {
+  struct PostscriptRsBoundingBox bounding_box;
+  struct PostscriptRsBoundingBox hires_bounding_box;
+  struct PostscriptRsBytes title;
+  struct PostscriptRsBytes creator;
+  struct PostscriptRsBytes creation_date;
+  struct PostscriptRsBytes page_count;
+  struct PostscriptRsBytes pages;
+  struct PostscriptRsBytes language_level;
+  uint8_t epsf;
+} PostscriptRsHeaderView;
 
 #ifdef __cplusplus
 extern "C" {
@@ -164,6 +199,59 @@ struct PostscriptRsError postscript_rs_error(const struct PostscriptRsResult *re
  * All views become invalid when this function is called.
  */
 void postscript_rs_result_free(struct PostscriptRsResult *result);
+
+/**
+ * Build an owned document header using core Header::from_tokens on a successful
+ * token result. The result remains usable and may be freed after this call;
+ * the header owns its data. Each call creates a separate header handle.
+ * Returns NULL for NULL, an error result, or a caught Rust panic. Check
+ * result_status before extraction to distinguish input/lexer errors.
+ * An empty successful token stream yields a valid header with absent fields.
+ *
+ * # Safety
+ * result must be NULL or a live token result, not freed during this call.
+ */
+struct PostscriptRsHeader *postscript_rs_header(const struct PostscriptRsResult *result);
+
+/**
+ * Borrow all standard header fields. NULL or a caught panic yields an all-zero
+ * view with absent fields. Views remain valid across subsequent accessor calls.
+ *
+ * # Safety
+ * header must be NULL or a live handle from postscript_rs_header, not freed
+ * during this call. This contract applies to every header accessor.
+ */
+struct PostscriptRsHeaderView postscript_rs_header_view(const struct PostscriptRsHeader *header);
+
+/**
+ * Number of custom keys, or zero for NULL or a caught panic. Each key maps to
+ * true in the core header; keys are unique and sorted lexicographically by byte.
+ *
+ * # Safety
+ * header must be NULL or a live header handle, not freed during this call.
+ */
+size_t postscript_rs_header_custom_count(const struct PostscriptRsHeader *header);
+
+/**
+ * Borrow custom key index (zero-based). NULL, an out-of-range index, or a caught
+ * panic yields empty bytes. Empty keys are also valid; use custom_count to check
+ * index validity. The view remains valid until the header handle is freed.
+ *
+ * # Safety
+ * header must be NULL or a live header handle, not freed during this call.
+ */
+struct PostscriptRsBytes postscript_rs_header_custom(const struct PostscriptRsHeader *header,
+                                                     size_t index);
+
+/**
+ * Free a header and all its buffers. NULL is a no-op. Catches Rust panics.
+ *
+ * # Safety
+ * A non-NULL header must be an unfreed handle from postscript_rs_header, freed
+ * exactly once. No accessor call or borrowed buffer may be in use while freeing.
+ * All header views become invalid when this function is called.
+ */
+void postscript_rs_header_free(struct PostscriptRsHeader *header);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -170,6 +170,163 @@ fn input_is_length_delimited_and_can_contain_nul() {
 }
 
 #[test]
+fn dsc_header_preserves_all_fields_and_owns_its_buffers() {
+    let source = concat!(
+        "%!PS-Adobe-3.0 EPSF-3.0\n",
+        "%%BoundingBox: -2 +3 .5 6e1\n",
+        "%%HiResBoundingBox: 1.25 -0.01 40 7\n",
+        "%%Title: old\n%%Title: (Document: café\0title)\n",
+        "%%Creator: Someone\n%%CreationDate: Today\n",
+        "%%Pages: 00018446744073709551616 0001\n",
+        "%%LanguageLevel: 00018446744073709551617\n",
+        "{\n%%Title: procedure\n[\n%%Creator: array\n]\n}\n",
+        "<<\n%%CreationDate: dictionary\n>>\n",
+        "%%Custom: a\0b\n%%Custom: a\0b\n%%Pages: invalid\n",
+        "%%EndComments\n%%EOF\n",
+    )
+    .as_bytes()
+    .to_vec();
+    let (expected, _) = postscript_core::dsc::Header::from_tokens(
+        &postscript_core::tokenize(std::str::from_utf8(&source).unwrap()).unwrap(),
+    );
+    unsafe {
+        let result = postscript_rs_tokenize(source.as_ptr(), source.len());
+        drop(source);
+        assert_eq!(postscript_rs_result_status(result), PostscriptRsStatus::Ok);
+        let header = postscript_rs_header(result);
+        assert!(!header.is_null());
+        let second = postscript_rs_header(result);
+        assert!(!second.is_null());
+        postscript_rs_result_free(result);
+        postscript_rs_header_free(second);
+
+        let view = postscript_rs_header_view(header);
+        assert_eq!(view.bounding_box.present, 1);
+        assert_eq!(view.bounding_box.values, [-2.0, 3.0, 0.5, 60.0]);
+        assert_eq!(Some(view.bounding_box.values), expected.bounding_box);
+        assert_eq!(view.hires_bounding_box.present, 1);
+        assert_eq!(view.hires_bounding_box.values, [1.25, -0.01, 40.0, 7.0]);
+        assert_eq!(
+            Some(view.hires_bounding_box.values),
+            expected.hires_bounding_box
+        );
+        for (actual, expected) in [
+            (view.title, b"(Document: caf\xc3\xa9\0title)".as_slice()),
+            (view.creator, b"Someone"),
+            (view.creation_date, b"Today"),
+            (view.page_count, b"18446744073709551616"),
+            (view.pages, b"1"),
+            (view.language_level, b"18446744073709551617"),
+        ] {
+            assert_eq!(bytes(actual), expected);
+        }
+        // EPSF follows the core Header, including its current false default.
+        assert_eq!(view.epsf, u8::from(expected.epsf));
+        assert_eq!(postscript_rs_header_custom_count(header), 2);
+        assert_eq!(
+            postscript_rs_header_custom_count(header),
+            expected.custom.len()
+        );
+        for (index, expected) in expected.custom.iter().enumerate() {
+            let key = postscript_rs_header_custom(header, index);
+            assert_eq!(bytes(key), expected);
+            assert_eq!(postscript_rs_header_custom(header, index).ptr, key.ptr);
+        }
+        for index in [2, usize::MAX] {
+            assert!(bytes(postscript_rs_header_custom(header, index)).is_empty());
+        }
+        assert_eq!(postscript_rs_header_view(header).title.ptr, view.title.ptr);
+        assert_eq!(bytes(view.title), b"(Document: caf\xc3\xa9\0title)");
+        postscript_rs_header_free(header);
+    }
+}
+
+#[test]
+fn dsc_header_distinguishes_absent_fields_from_zero_values() {
+    unsafe {
+        for source in [
+            b"".as_slice(),
+            b"%%BoundingBox: 0 0 0 0\n%%Pages: 00 00\n%%LanguageLevel: 00\n",
+        ] {
+            let result = postscript_rs_tokenize(source.as_ptr(), source.len());
+            let header = postscript_rs_header(result);
+            assert!(!header.is_null());
+            postscript_rs_result_free(result);
+            let view = postscript_rs_header_view(header);
+            assert_eq!(view.bounding_box.present, u8::from(!source.is_empty()));
+            assert_eq!(view.bounding_box.values, [0.0; 4]);
+            assert_eq!(view.hires_bounding_box.present, 0);
+            assert_eq!(view.hires_bounding_box.values, [0.0; 4]);
+            for text in [view.title, view.creator, view.creation_date] {
+                assert!(bytes(text).is_empty());
+            }
+            for decimal in [view.page_count, view.pages, view.language_level] {
+                assert_eq!(
+                    bytes(decimal),
+                    if source.is_empty() {
+                        b"".as_slice()
+                    } else {
+                        b"0"
+                    }
+                );
+            }
+            assert_eq!(view.epsf, 0);
+            assert_eq!(postscript_rs_header_custom_count(header), 0);
+            postscript_rs_header_free(header);
+        }
+    }
+}
+
+#[test]
+fn dsc_header_rejects_error_results_and_handles_null() {
+    unsafe {
+        assert!(postscript_rs_header(ptr::null()).is_null());
+        for source in [b")".as_slice(), b"\xff"] {
+            let result = postscript_rs_tokenize(source.as_ptr(), source.len());
+            assert_ne!(postscript_rs_result_status(result), PostscriptRsStatus::Ok);
+            assert!(postscript_rs_header(result).is_null());
+            postscript_rs_result_free(result);
+        }
+        let view = postscript_rs_header_view(ptr::null());
+        for bbox in [view.bounding_box, view.hires_bounding_box] {
+            assert_eq!(bbox.present, 0);
+            assert_eq!(bbox.values, [0.0; 4]);
+        }
+        for text in [
+            view.title,
+            view.creator,
+            view.creation_date,
+            view.page_count,
+            view.pages,
+            view.language_level,
+        ] {
+            assert!(bytes(text).is_empty());
+        }
+        assert_eq!(view.epsf, 0);
+        assert_eq!(postscript_rs_header_custom_count(ptr::null()), 0);
+        assert!(bytes(postscript_rs_header_custom(ptr::null(), 0)).is_empty());
+        postscript_rs_header_free(ptr::null_mut());
+    }
+}
+
+#[test]
+fn c_header_declares_dsc_extraction_and_accessors() {
+    let header = include_str!("../include/postscript_rs.h");
+    for symbol in [
+        "postscript_rs_header(",
+        "postscript_rs_header_view(",
+        "postscript_rs_header_custom_count(",
+        "postscript_rs_header_custom(",
+        "postscript_rs_header_free(",
+    ] {
+        assert!(
+            header.contains(symbol),
+            "missing C ABI declaration: {symbol}"
+        );
+    }
+}
+
+#[test]
 fn checked_in_header_matches_cbindgen() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let config = cbindgen::Config::from_file(root.join("cbindgen.toml")).unwrap();

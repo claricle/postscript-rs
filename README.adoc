@@ -44,6 +44,31 @@ statement, coverage parity with the Ruby lexer, fuzzing, and
 qualification. The Ruby lexer stays the pure-Ruby fallback until parity
 is proven.
 
+== C ABI: tokens and DSC headers
+
+Build with `cargo build -p postscript-ffi` and include
+`crates/postscript-ffi/include/postscript_rs.h` in C/C++ consumers.
+Pass UTF-8 source bytes and their length to `postscript_rs_tokenize`, then
+check `postscript_rs_result_status`. A successful result can be passed to
+`postscript_rs_header` to extract a document header using the core's
+`Header::from_tokens`. NULL or error results cannot produce a header.
+
+`postscript_rs_header_view` exposes BoundingBox, HiResBoundingBox, Title,
+Creator, CreationDate, page_count, pages, LanguageLevel and EPSF.
+Bounding boxes have a presence flag; missing text and numeric fields have
+NULL pointers and zero lengths. Numeric fields are canonical decimal byte
+strings, preserving arbitrary-size integers. EPSF follows the core's
+current false default. Enumerate custom keys with
+`postscript_rs_header_custom_count` and `postscript_rs_header_custom`;
+each key represents a true entry in the core header.
+
+The header owns its buffers independently of the token result. Free the
+result with `postscript_rs_result_free` and the header with
+`postscript_rs_header_free`, exactly once each. Borrowed bytes are not
+NUL terminated and remain valid until their owning handle is freed.
+Header creation returns NULL on a caught panic; accessors return the
+sentinels documented in the generated C header.
+
 == Token-stream parity
 
 The offline gate compares complete token streams (or lexer errors) against
