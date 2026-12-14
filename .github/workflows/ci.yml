@@ -44,3 +44,15 @@ jobs:
       - run: cargo test --workspace --target ${{ matrix.target }}
       - name: Build C shared and static libraries
         run: cargo build -p postscript-ffi --target ${{ matrix.target }}
+
+  msrv:
+    name: MSRV / Rust 1.85
+    runs-on: ubuntu-latest
+    env:
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.85
+      - run: cargo build --workspace
+      - run: cargo test --workspace
+      - run: cargo build -p postscript-ffi
