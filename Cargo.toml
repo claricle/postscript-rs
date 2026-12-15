@@ -4,6 +4,7 @@ exclude = ["fuzz"]
 members = [
     "crates/postscript-core",
     "crates/postscript-ffi",
+    "crates/claricle-ps",
 ]
 
 [workspace.package]
