@@ -3,7 +3,7 @@
 //! The data is embedded at compile time; lookup needs no filesystem or Ruby.
 //! See `data/README.adoc` for regeneration and upstream verification.
 
-const OPERATORS: &str = include_str!("../../../data/operators.json");
+const OPERATORS: &str = include_str!("../data/operators.json");
 
 /// Return the minimum language level of an operator, or `None` for an unknown
 /// name. Names are case-sensitive and must not include a leading `/`.
